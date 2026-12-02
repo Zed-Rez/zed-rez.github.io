@@ -78,6 +78,7 @@ body.keyon #mints{max-height:calc(100% - 300px)}
   <div class="ticks" id="ticks"></div>
   <div class="stat" id="stat"></div>
   <button class="acc-btn" id="accb" style="margin:0 0 6px">How accurate is this?</button>
+  <button class="acc-btn" id="curb" style="margin:0 0 6px">Currency estimates (preliminary)</button>
   <div class="more">
   <label class="row"><input type="checkbox" id="iso" checked> Hide dies with no link at this cut-off</label>
   <label class="row" style="display:none"><input type="checkbox" id="sl"> Possible same-die links</label>
@@ -112,6 +113,11 @@ body.keyon #mints{max-height:calc(100% - 300px)}
 <div class="tabs2"><table><caption>Coin pairs, refF vs Schaefer</caption><thead><tr><th>P</th><th>R</th><th>Dies (his / ours)</th></tr></thead><tbody><tr class="feat"><td>0.966</td><td>0.686</td><td>3,043 / 3,324</td></tr></tbody></table></div>
 <p class="note">refF rarely joins coins Schaefer separates, but it misses about a third of the coin pairs he puts on one die, so it splits some of his dies in two. That is why die totals estimated from refF are corrected before use.</p>
 <p class="note"><b>P</b> (precision): of the coin pairs we put on one die, the share that Schaefer also puts on one die. <b>R</b> (recall): of the pairs Schaefer puts on one die, the share we found. <b>ARI</b> (adjusted Rand index): how closely our whole grouping into dies matches his, where 1 means identical.</p>
+<h3 id="cur">Preliminary currency estimates, AD 50 to 200</h3>
+<p>Gold and silver struck per year under each emperor, in millions of sesterces, estimated from the reverse dies of this die study and set against Duncan-Jones 1994.</p>
+<img src="currency_by_emperor.png" alt="Bar chart of gold and silver struck per year by emperor, AD 50 to 200, against Duncan-Jones 1994" style="width:100%;height:auto;display:block;margin:12px 0 6px">
+<p class="note">How it is made: each pair of coins gets a probability of sharing a die, fitted on a hand-made die study of Nero. The expected number of dies, and of dies seen once, go into Esty's 2011 formula for the dies never seen. Each die is counted as 20,000 coins, an aureus as 100 sesterces and a denarius as 4. Museum photographs only, and the first year of each reign is left out.</p>
+<p class="caveat">These numbers are preliminary. Few coins in each reign share a die, the probabilities are fitted on Nero alone, and 20,000 coins per die is an assumption.</p>
 </article></div>
 <script src="core.js"></script>
 <script src="n0.js"></script>
@@ -435,6 +441,8 @@ const closeAcc = () => { acc.style.display = 'none'; if (location.hash === '#acc
 document.getElementById('accb').onclick = openAcc; document.getElementById('accx').onclick = closeAcc;
 acc.addEventListener('click', e => { if (e.target === acc) closeAcc(); });
 if (location.hash === '#accuracy') openAcc();
+const openCur = () => { acc.style.display = 'block'; document.getElementById('cur').scrollIntoView(); };
+document.getElementById('curb').onclick = openCur; if (location.hash === '#currency') openCur();
 const ctl = document.getElementById('ctl'), cmin = document.getElementById('ctlmin');
 if (innerWidth <= 760) { ctl.classList.add('min'); cmin.textContent = 'More'; }
 cmin.onclick = () => { ctl.classList.toggle('min'); cmin.textContent = ctl.classList.contains('min') ? 'More' : 'Less'; };
