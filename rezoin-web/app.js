@@ -276,7 +276,14 @@
       return;
     }
     const c = coins[cur];
-    for (const f of shownFaces(c)) pair.appendChild(square(f && f.url, f ? f.photo : "", null, "", "coin photo"));
+    // each square takes a photo of its own: dropped on a face it replaces that photo, on the empty square it adds the other side
+    const open = oneSided();
+    for (const f of shownFaces(c)) {
+      let sq = square(f && f.url, f ? f.photo : "", null, !f && open ? "Drop the other side here, or click to open it" : "", "coin photo");
+      if (f) sq.dataset.photo = f.photo;
+      else if (open) { const lab = el("label", "slot"); lab.htmlFor = "file2"; lab.appendChild(sq); sq = lab; sq.dataset.add = "1"; }
+      pair.appendChild(sq);
+    }
     L.appendChild(pair);
   }
 
@@ -313,7 +320,22 @@
   function renderBanner() {
     const B = $("#banner"); B.textContent = "";
     const c = coins[cur];
-    if (!c) return;
+    if (!c) {
+      // nothing in yet: how to use the page
+      const h = el("div", "how");
+      h.appendChild(el("h2", "", "How to use it"));
+      const ol = el("ol");
+      for (const t of [
+        "Drop a photo of your coin on the left, or click Open…. Use one photo for each side, or one photo that shows both sides.",
+        "With one side in, drop the other side on the empty square.",
+        "The middle shows what Rezoin reads on the coin. The right shows the closest types; click one to compare it.",
+        "If a field is wrong, click it and type the right value. Click its lock to show only types that agree.",
+        "RIC and RPC choose which catalogues are searched.",
+      ]) ol.appendChild(el("li", "", t));
+      h.appendChild(ol);
+      h.appendChild(el("p", "muted", "The first visit downloads the model, about 250 MB. After that it starts in a few seconds. Your photos stay on your computer."));
+      B.appendChild(h); return;
+    }
     if (c.status !== "ready") {
       const msg = c.status === "error" ? c.err : c.err || (c.status === "reading" ? (note || "Reading the coin…") : "Cropping…");
       const p = el("p", c.status === "error" ? "err" : "wait", msg);
@@ -496,9 +518,19 @@
     document.querySelectorAll("#scope button").forEach((b) => b.setAttribute("aria-pressed", String(S[b.dataset.c])));
     $("#autocrop").checked = S.auto;
   }
-  function addFiles(list) {
+  // a coin made of one-face photos, with room for the other side
+  const oneFace = () => coins.length === 1 && coins[0].photos.length && coins[0].photos.every((p) => p.faces.length === 1);
+  const oneSided = () => oneFace() && files.length === 1 && coins[0].status !== "prep";
+  // target: the square the photo landed on, if any
+  function addFiles(list, target) {
     const fs = [...list].filter(P.isPhoto);
     if (!fs.length) return;
+    const sq = target && target.closest && target.closest("#left [data-photo], #left [data-add]");
+    if (fs.length === 1 && sq && oneFace()) {
+      const i = sq.dataset.add ? -1 : files.findIndex((f) => f.name === sq.dataset.photo);
+      if (i >= 0) { files = files.slice(); files[i] = fs[0]; rebuild(); return; }
+      if (sq.dataset.add && files.length === 1) { files = [files[0], fs[0]]; rebuild(); return; }
+    }
     fs.sort((a, b) => (natKey(a.name) < natKey(b.name) ? -1 : natKey(a.name) > natKey(b.name) ? 1 : 0));
     files = fs.slice(0, 2);
     rebuild();
@@ -553,7 +585,8 @@
     window.addEventListener("dragenter", (e) => { e.preventDefault(); depth++; document.body.classList.add("drag"); });
     window.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; document.body.classList.remove("drag"); } });
     window.addEventListener("dragover", (e) => e.preventDefault());
-    window.addEventListener("drop", (e) => { e.preventDefault(); depth = 0; document.body.classList.remove("drag"); if (e.dataTransfer && e.dataTransfer.files) addFiles(e.dataTransfer.files); });
+    window.addEventListener("drop", (e) => { e.preventDefault(); depth = 0; document.body.classList.remove("drag"); if (e.dataTransfer && e.dataTransfer.files) addFiles(e.dataTransfer.files, e.target); });
+    $("#file2").addEventListener("change", (e) => { const f = [...e.target.files].filter(P.isPhoto)[0]; e.target.value = ""; if (f && oneSided()) { files = [files[0], f]; rebuild(); } else if (f) addFiles([f]); });
     window.addEventListener("resize", layout);
     settingsUI(); layout(); render(); startWorker();
   }

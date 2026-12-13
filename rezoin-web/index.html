@@ -85,6 +85,13 @@
     .hint { color: var(--muted); font-size: 14px; text-align: center; margin: 0; }
     .drop { cursor: pointer; }
     .drop .ph { font-size: 15px; padding: 10px; }
+    .slot { display: contents; cursor: pointer; }
+    .how { max-width: 30em; margin: 12vh auto 0; font-size: 17px; line-height: 1.45; }
+    .how h2 { font-size: 20px; font-weight: 500; margin: 0 0 8px; }
+    .how ol { margin: 0 0 12px; padding-left: 1.3em; }
+    .how li { margin-bottom: 6px; }
+    .how .muted { color: #777; font-size: 15px; margin: 0; }
+    .slot .ph { font-size: 15px; padding: 10px; }
     .drop:hover .img { background: var(--hover); }
 
     .centre { padding: var(--pad); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -160,6 +167,7 @@
         <h1><a class="r" href="/" title="Reza Ramji">R</a><a href="/rezoin/" title="Rezoin downloads">Rezoin</a></h1>
         <label class="btn up" for="file">Open…</label>
         <input type="file" id="file" multiple accept="image/*,.jpg,.jpeg,.jfif,.png,.tif,.tiff,.webp,.bmp">
+        <input type="file" id="file2" hidden accept="image/*,.jpg,.jpeg,.jfif,.png,.tif,.tiff,.webp,.bmp">
         <div class="seg" id="scope" role="group" aria-label="Catalogues searched"><span class="opts-s"><button type="button" data-c="ric">RIC</button><button type="button" data-c="rpc">RPC</button></span></div>
         <div class="set"><label class="chk"><input type="checkbox" id="autocrop" checked> Auto-crop</label></div>
         <span id="status" role="status" aria-live="polite"></span>
