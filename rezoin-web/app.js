@@ -3,8 +3,8 @@
 "use strict";
 (function () {
   const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
-  // where v6.onnx, types.npz, cat.pkl.gz and rows.bin live (roman-coin-vit-v6/serve/browser builds them)
-  const DATA = LOCAL ? "/_m/" : "https://huggingface.co/rez-zed/rezoin-web-v6/resolve/main/";
+  // where b12.onnx, types.npz, cat.pkl.gz and rows.bin live (roman-coin-vit-v7/browser builds them)
+  const DATA = LOCAL ? "/_m/" : "https://huggingface.co/rez-zed/rezoin-web-v6/resolve/main/b12/";
   const P = window.CoinPrep;
   const PAD = 10, GAP = 8, LABEL_H = 28, FILE_H = 18, CENTRE_MIN = 460;
   const MULTI = ["port6", "obv_design", "rev_design"];
@@ -53,7 +53,7 @@
   let worker = null, seqId = 0, note = "", fatal = "";
   const waiting = new Map();
   function startWorker() {
-    worker = new Worker("backend.js", { type: "module" });
+    worker = new Worker("backend.js?v=3", { type: "module" });
     worker.onmessage = (ev) => {
       const m = ev.data;
       if (m.meta) return gotMeta(m.meta);

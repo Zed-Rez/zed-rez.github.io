@@ -1,4 +1,4 @@
-// backend.js -- a module worker (Pyodide no longer runs in classic workers): the model (v6 as ONNX, on ONNX Runtime Web: WebGPU, else the CPU) and the type search
+// backend.js -- a module worker (Pyodide no longer runs in classic workers): the model (b12, distilled from v7, as ONNX, on ONNX Runtime Web: WebGPU, else the CPU) and the type search
 // (search.py, on Pyodide). Nothing leaves the browser; the model and the catalogue are downloaded once and kept.
 //   in   {id, op: "identify", faces: [Uint8Array 512*512*3]} | {id, op: "search", body}
 //   out  {id, ok, result | error} | {meta} | {progress: text} | {fatal: text}
@@ -6,7 +6,7 @@ import * as ort from "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/o
 import { loadPyodide } from "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs";
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
-const CACHE = "rezoin-web-v6-1";
+const CACHE = "rezoin-web-b12-1";
 const mb = (n) => Math.round(n / 1e6);
 let py = null, session = null, ep = "", DATA = "", modelBytes = null;
 const note = (text) => postMessage({ progress: text });
@@ -35,7 +35,7 @@ async function get(name, label) {
 async function startSearch() {
   const [p, npz, cat, rows, code] = await Promise.all([
     loadPyodide({ indexURL: PYODIDE }).then(async (p) => { await p.loadPackage("numpy"); return p; }),
-    get("types.npz"), get("cat.pkl.gz"), get("rows.bin"), fetch("search.py", { cache: "no-cache" }).then((r) => r.text()),
+    get("types.npz"), get("cat.pkl.gz"), get("rows.bin"), fetch("search.py?v=3", { cache: "no-cache" }).then((r) => r.text()),
   ]);
   p.runPython(code);
   const start = p.globals.get("start");
@@ -50,7 +50,8 @@ async function makeSession(provider) {
 }
 async function startModel() {
   ort.env.wasm.wasmPaths = ORT;
-  modelBytes = await get("v6.onnx", "Downloading the model");
+  try { caches.delete("rezoin-web-v6-1").catch(() => {}); } catch (e) { /* no cache storage */ }   // the model before this one
+  modelBytes = await get("b12.onnx", "Downloading the model");
   note("Starting the model…");
   if (navigator.gpu) { try { await makeSession("webgpu"); } catch (e) { session = null; } }
   if (!session) await makeSession("wasm");

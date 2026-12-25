@@ -343,6 +343,272 @@
     return fallback();
   }
 
+  // ---- v7 face normalisation ------------------------------------------------------------------------------------------
+  // A port of coin-visualizer/app/src/coin_norm.rs (itself roman-coin-vit train/coin_norm.py): b12 was trained on faces
+  // with the coin centred at 0.92 of the frame, a flat neutral background and a mild hue-keeping exposure stretch. Only
+  // the model sees this face; the page shows the plain crop.
+  const FILL = 0.92, NBG = [124, 116, 104];
+  const cheb = (p, i, r, g, b) => Math.max(Math.abs(p[i * 3] - r), Math.abs(p[i * 3 + 1] - g), Math.abs(p[i * 3 + 2] - b));
+  const distTo = (p, i, bg) => (bg.map ? cheb(p, i, bg.map[i * 3], bg.map[i * 3 + 1], bg.map[i * 3 + 2]) : cheb(p, i, bg.c[0], bg.c[1], bg.c[2]));
+
+  // scipy.ndimage binary morphology: cross structure, border 0
+  function morph(m, w, h, dilate, n) {
+    for (; n > 0; n--) {
+      const o = new Uint8Array(w * h);
+      for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+        const l = x > 0 ? m[i - 1] : 0, r = x + 1 < w ? m[i + 1] : 0, u = y > 0 ? m[i - w] : 0, d = y + 1 < h ? m[i + w] : 0;
+        o[i] = dilate ? m[i] | l | r | u | d : m[i] & l & r & u & d;
+      }
+      m = o;
+    }
+    return m;
+  }
+  const closeM = (m, w, h, n) => morph(morph(m, w, h, true, n), w, h, false, n);
+  const openM = (m, w, h, n) => morph(morph(m, w, h, false, n), w, h, true, n);
+  function fillHoles(m, w, h) {
+    const out = new Uint8Array(w * h), st = [];
+    for (let x = 0; x < w; x++) st.push(x, (h - 1) * w + x);
+    for (let y = 0; y < h; y++) st.push(y * w, y * w + w - 1);
+    while (st.length) {
+      const i = st.pop();
+      if (out[i] || m[i]) continue;
+      out[i] = 1;
+      const x = i % w, y = (i - x) / w;
+      if (x > 0) st.push(i - 1);
+      if (x + 1 < w) st.push(i + 1);
+      if (y > 0) st.push(i - w);
+      if (y + 1 < h) st.push(i + w);
+    }
+    return out.map((v) => 1 - v);
+  }
+  function labelM(m, w, h) {
+    const lab = new Int32Array(w * h), objs = [];
+    for (let s = 0; s < w * h; s++) {
+      if (!m[s] || lab[s]) continue;
+      const id = objs.length + 1, o = { y0: h, x0: w, y1: 0, x1: 0, a: 0 }, st = [s];
+      lab[s] = id;
+      const push = (j) => { if (m[j] && !lab[j]) { lab[j] = id; st.push(j); } };
+      while (st.length) {
+        const i = st.pop(), x = i % w, y = (i - x) / w;
+        o.y0 = Math.min(o.y0, y); o.x0 = Math.min(o.x0, x); o.y1 = Math.max(o.y1, y + 1); o.x1 = Math.max(o.x1, x + 1); o.a++;
+        if (x > 0) push(i - 1);
+        if (x + 1 < w) push(i + 1);
+        if (y > 0) push(i - w);
+        if (y + 1 < h) push(i + w);
+      }
+      objs.push(o);
+    }
+    return { lab, objs };
+  }
+
+  // Otsu threshold over a 128-bin histogram
+  function otsuN(x) {
+    if (!x.length) return 0;
+    let lo = Infinity, hi = -Infinity;
+    for (const v of x) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (!(hi > lo)) { hi = lo + 0.5; lo -= 0.5; }
+    const n = 128, hist = new Float64Array(n), bw = (hi - lo) / n, w0 = [], m = [];
+    for (const v of x) hist[Math.min(Math.trunc((v - lo) / bw), n - 1)]++;
+    const c = (i) => lo + bw * (i + 0.5);
+    let a = 0, b = 0;
+    for (let i = 0; i < n; i++) { a += hist[i]; b += hist[i] * c(i); w0.push(a); m.push(b); }
+    let best = -Infinity, at = 0;
+    for (let i = 0; i < n; i++) {
+      const w1 = a - w0[i], v = w0[i] * w1 * (m[i] / Math.max(w0[i], 1) - (b - m[i]) / Math.max(w1, 1)) ** 2;
+      if (v > best) { best = v; at = i; }
+    }
+    return c(at);
+  }
+  // of an already sorted array, linear interpolation
+  function pct(v, q) { const p = q / 100 * (v.length - 1), i = Math.floor(p), f = p - i; return i + 1 < v.length ? v[i] * (1 - f) + v[i + 1] * f : v[i]; }
+  // per-channel median of the pixels ix of p
+  function median3(p, ix) {
+    return [0, 1, 2].map((c) => { const v = Float32Array.from(ix, (i) => p[i * 3 + c]).sort(); return v.length ? pct(v, 50) : 0; });
+  }
+
+  // flat background candidates: the two commonest colours of the border, the commonest of the picture; plain = border share
+  function bgCandidates(p, w, h) {
+    const bd = [], all = Array.from({ length: w * h }, (_, i) => i), out = [];
+    const rowOf = (y) => { for (let x = 0; x < w; x++) bd.push(y * w + x); }, colOf = (x) => { for (let y = 0; y < h; y++) bd.push(y * w + x); };
+    rowOf(0); rowOf(h - 1); colOf(0); colOf(w - 1);
+    if (h > 2) { rowOf(1); rowOf(h - 2); }
+    if (w > 2) { colOf(1); colOf(w - 2); }
+    const key = (i) => Math.trunc(p[i * 3] / 20) * 10000 + Math.trunc(p[i * 3 + 1] / 20) * 100 + Math.trunc(p[i * 3 + 2] / 20);
+    for (const [ix, top] of [[bd, 2], [all, 1]]) {
+      const cnt = new Map();
+      for (const i of ix) { const k = key(i); cnt.set(k, (cnt.get(k) || 0) + 1); }
+      for (const [k] of [...cnt].sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, top)) {
+        const c = median3(p, ix.filter((i) => key(i) === k));
+        if (out.some((o) => Math.max(...o.c.map((v, j) => Math.abs(v - c[j]))) < 20)) continue;
+        out.push({ c, plain: bd.filter((i) => cheb(p, i, c[0], c[1], c[2]) < 28).length / bd.length });
+      }
+    }
+    return [out[0], ...out.slice(1).sort((a, b) => b.plain - a.plain)];
+  }
+
+  function solve6(A, b) {
+    for (let c = 0; c < 6; c++) {
+      let p = c;
+      for (let r = c + 1; r < 6; r++) if (Math.abs(A[r][c]) >= Math.abs(A[p][c])) p = r;
+      [A[c], A[p]] = [A[p], A[c]]; [b[c], b[p]] = [b[p], b[c]];
+      const d = Math.abs(A[c][c]) < 1e-12 ? 1e-12 : A[c][c];
+      for (let r = c + 1; r < 6; r++) { const f = A[r][c] / d; for (let k = c; k < 6; k++) A[r][k] -= f * A[c][k]; b[r] -= f * b[c]; }
+    }
+    const x = new Array(6).fill(0);
+    for (let c = 5; c >= 0; c--) { let s = b[c]; for (let k = c + 1; k < 6; k++) s -= A[c][k] * x[k]; x[c] = s / (Math.abs(A[c][c]) < 1e-12 ? 1e-12 : A[c][c]); }
+    return x;
+  }
+  // the background as a quadratic surface per channel, fitted twice to the pixels sel (outliers dropped the second time)
+  function fitSurface(p, w, h, sel) {
+    const basis = (i) => { const x = i % w, y = (i - x) / w, u = x / (Math.max(w, 2) - 1) * 2 - 1, v = y / (Math.max(h, 2) - 1) * 2 - 1; return [1, u, v, u * u, v * v, u * v]; };
+    if (sel.length > 4000) { const step = sel.length / 4000, all = sel; sel = Array.from({ length: 4000 }, (_, k) => all[Math.trunc(k * step)]); }
+    const X = sel.map(basis), coef = [0, 0, 0], r = new Float32Array(sel.length);
+    let keep = sel.map(() => true);
+    const at = (x, c) => { let s = 0; for (let j = 0; j < 6; j++) s += x[j] * coef[c][j]; return s; };
+    for (let it = 0; it < 2; it++) {
+      for (let c = 0; c < 3; c++) {
+        const A = Array.from({ length: 6 }, () => new Array(6).fill(0)), b = new Array(6).fill(0);
+        X.forEach((x, k) => { if (keep[k]) for (let i = 0; i < 6; i++) { b[i] += x[i] * p[sel[k] * 3 + c]; for (let j = 0; j < 6; j++) A[i][j] += x[i] * x[j]; } });
+        coef[c] = solve6(A, b);
+      }
+      X.forEach((x, k) => { r[k] = Math.max(...[0, 1, 2].map((c) => Math.abs(at(x, c) - p[sel[k] * 3 + c]))); });
+      const lim = Math.max(3 * (r.length ? pct(Float32Array.from(r).sort(), 50) : 0), 12);
+      keep = Array.from(r, (v) => v < lim);
+    }
+    const map = new Float32Array(w * h * 3);
+    for (let i = 0; i < w * h; i++) { const x = basis(i); for (let c = 0; c < 3; c++) map[i * 3 + c] = at(x, c); }
+    return { map, plain: r.length ? r.filter((v) => v < 28).length / r.length : 0 };
+  }
+
+  function blobsN(p, w, h, bg, amin) {
+    const d = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) d[i] = distTo(p, i, bg);
+    const t = Math.max(Math.min(otsuN(d), 90), 16);
+    const fg = openM(fillHoles(closeM(Uint8Array.from(d, (v) => (v > t ? 1 : 0)), w, h, 2), w, h), w, h, 2);
+    return labelM(fg, w, h).objs.filter((o) => o.a >= amin * h * w).map((o) => {
+      const hh = o.y1 - o.y0, ww = o.x1 - o.x0, cy = (o.y0 + o.y1) / 2, cx = (o.x0 + o.x1) / 2;
+      return { a: o.a, cy, cx, hh, ww, r: (hh + ww) / 4, aspect: ww / hh, fill: o.a / (hh * ww), cut: (o.y0 === 0) + (o.x0 === 0) + (o.y1 >= h) + (o.x1 >= w),
+        dc: Math.hypot((cy - h / 2) / h, (cx - w / 2) / w) };
+    }).sort((a, b) => b.a - a.a);
+  }
+  // the coin among the blobs: [blob | null, how]
+  function pickN(bl, h, w, rmin) {
+    const rnd = bl.filter((b) => b.aspect >= 0.8 && b.aspect <= 1.25 && b.fill >= 0.66 && b.fill <= 0.92 && b.r >= rmin * Math.min(h, w) && b.cut <= 1);
+    if (rnd.length) {
+      if (rnd.length <= 3 && rnd.slice(1).some((b) => b.a >= 0.6 * rnd[0].a)) return [null, "two_coins"];
+      if (rnd.length > 3 && rnd[3].a >= 0.6 * rnd[0].a) return [null, "many_coins"];
+      return [rnd[0], "disc"];
+    }
+    const big = bl.find((b) => b.a >= 0.04 * h * w && b.dc < 0.25 && b.cut <= 1 && b.aspect >= 0.4 && b.aspect <= 2.5);
+    return big ? [big, "blob"] : [null, "none"];
+  }
+  // share of near-background pixels [on the ring around the coin, inside it]
+  function ringShare(p, w, h, b, bg) {
+    let nr = 0, tr = 0, ni = 0, ti = 0;
+    for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+      const dd = Math.hypot(y - b.cy, x - b.cx) / Math.max(b.r, 1);
+      if (dd > 1.06 && dd < 1.3) { tr++; nr += distTo(p, i, bg) < 28; } else if (dd < 0.9) { ti++; ni += distTo(p, i, bg) < 28; }
+    }
+    return [tr ? nr / tr : 0, ti ? ni / ti : 1, tr > 0 && ti > 0];
+  }
+
+  function blurMask(m, S, sigma) {
+    const r = Math.ceil(sigma * 3), k = [];
+    for (let i = -r; i <= r; i++) k.push(Math.exp(-(i * i) / (2 * sigma * sigma)));
+    const ks = k.reduce((a, b) => a + b), lim = (v) => Math.min(Math.max(v, 0), S - 1), t = new Float32Array(S * S), o = new Float32Array(S * S);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { let s = 0; for (let j = 0; j < k.length; j++) s += k[j] * m[y * S + lim(x + j - r)]; t[y * S + x] = s / ks; }
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { let s = 0; for (let j = 0; j < k.length; j++) s += k[j] * t[lim(y + j - r) * S + x]; o[y * S + x] = s / ks; }
+    return o;
+  }
+
+  // one face box of a photo -> the 512 px face the model reads (RGB bytes)
+  function normalise(im, box) {
+    const S = S512, NN = S * S, fb = crop(im, ...box.map(Math.trunc));
+    if (Math.min(fb.w, fb.h) < 8) return Uint8Array.from({ length: NN * 3 }, (_, i) => NBG[i % 3]);
+    const k = 320 / Math.max(fb.w, fb.h), gw = Math.max(Math.round(fb.w * k), 1), gh = Math.max(Math.round(fb.h * k), 1);
+    const g = pilResizeBilinear(fb, gw, gh, Infinity).px, cands = bgCandidates(g, gw, gh);
+    if (cands[0].plain < 0.55) {      // not one colour: also a smooth gradient / vignette
+      const ring = [];
+      for (let i = 0; i < gw * gh; i++) { const x = i % gw, y = (i - x) / gw; if (x < 2 || y < 2 || x + 2 >= gw || y + 2 >= gh) ring.push(i); }
+      cands.push(fitSurface(g, gw, gh, ring));
+    }
+    // every candidate is tried: a round coin beats a framed object beats nothing, then the colour that surrounds the coin
+    let best = null;
+    for (const bg of cands) {
+      if (bg.plain < 0.35) continue;
+      let [b, how] = pickN(blobsN(g, gw, gh, bg, 0.01), gh, gw, 0.15);
+      if (bg.plain < 0.55 && how !== "disc") { b = null; how = "busy_bg"; }
+      const rank = how === "disc" ? 2 : b ? 1 : 0;
+      let score = bg.plain;
+      if (b) { const [ring, inside] = ringShare(g, gw, gh, b, bg); score = ring - inside; }
+      if (!best || rank > best.rank || (rank === best.rank && score > best.score)) best = { rank, score, bg, b, how };
+    }
+    const plain = best ? best.bg.plain : Math.max(...cands.map((c) => c.plain));
+    best = best || { bg: cands[0], b: null, how: "busy_bg" };
+    let { bg, b, how } = best;
+    if (!b && how === "none" && bg.c && plain >= 0.85) {      // a small coin alone on a large plain sheet
+      const bl = blobsN(g, gw, gh, bg, 0.0008), [bb, hw] = pickN(bl, gh, gw, 0.03);
+      if (hw === "disc" && bb.cut === 0) { b = bb; how = hw; }
+      else {
+        const o = bl.find((x) => x.cut === 0 && x.aspect >= 0.5 && x.aspect <= 2 && x.dc < 0.3 && x.fill >= 0.5);
+        if (o && (bl.length === 1 || (o === bl[0] && o.a >= 4 * bl[1].a)) && o.a >= 0.002 * gh * gw) { b = o; how = "blob"; }
+      }
+    }
+    // other flat candidates that surround the coin but are absent inside it are background too
+    const extra = [];
+    if (b) for (const c of cands) { if (!c.c || c === bg) continue; const [ring, inside, ok] = ringShare(g, gw, gh, b, c); if (ok && ring > 0.25 && inside < 0.05) extra.push(c.c); }
+    const cx = b ? b.cx / k : fb.w / 2, cy = b ? b.cy / k : fb.h / 2;
+    const r = b ? (how === "blob" ? Math.hypot(b.hh, b.ww) / 2 : b.r) / k : Math.min(fb.w, fb.h) / 2 * 0.97;
+    // canvas: the coin centred, its diameter FILL of the side, padded with the background colour
+    const side = 2 * r / FILL, bgc = bg.c || median3(bg.map, Array.from({ length: gw * gh }, (_, i) => i));
+    const fc = plain >= 0.55 ? bgc.map((v) => Math.min(Math.max(Math.trunc(v), 0), 255)) : NBG, cs = Math.max(Math.ceil(side), 1);
+    const canvas = { w: cs, h: cs, px: new Uint8Array(cs * cs * 3) }, ox = Math.round(side / 2 - cx), oy = Math.round(side / 2 - cy);
+    for (let i = 0; i < cs * cs * 3; i += 3) { canvas.px[i] = fc[0]; canvas.px[i + 1] = fc[1]; canvas.px[i + 2] = fc[2]; }
+    const xa = Math.max(0, -ox), xb = Math.min(fb.w, cs - ox);
+    if (xb > xa) for (let y = Math.max(0, -oy); y < Math.min(fb.h, cs - oy); y++) canvas.px.set(fb.px.subarray((y * fb.w + xa) * 3, (y * fb.w + xb) * 3), ((y + oy) * cs + xa + ox) * 3);
+    const out = Float32Array.from(pilResizeBilinear(canvas, S, S, 2.0).px);
+    // the coin's mask at 512 px
+    const rr = FILL * S / 2, dist = new Float64Array(NN);
+    for (let i = 0; i < NN; i++) { const x = i % S, y = (i - x) / S; dist[i] = Math.hypot(y - S / 2 + 0.5, x - S / 2 + 0.5); }
+    let mask;
+    if (b) {
+      let b2 = bg;
+      if (bg.map) { const sel = []; for (let i = 0; i < NN; i++) if (dist[i] > rr * 1.08) sel.push(i); b2 = fitSurface(out, S, S, sel); }
+      const d = new Float32Array(NN), inner = [];
+      for (let i = 0; i < NN; i++) {
+        d[i] = distTo(out, i, b2);
+        for (const c of [fc, ...extra]) d[i] = Math.min(d[i], cheb(out, i, c[0], c[1], c[2]));
+        if (dist[i] < rr * 1.08) inner.push(d[i]);
+      }
+      const t2 = Math.max(Math.min(otsuN(inner), 90), 18);
+      let fg = openM(fillHoles(closeM(Uint8Array.from(d, (v) => (v > t2 ? 1 : 0)), S, S, 3), S, S), S, S, 2);
+      for (let i = 0; i < NN; i++) if (dist[i] >= rr * 1.06) fg[i] = 0;
+      const { lab, objs } = labelM(fg, S, S);
+      if (objs.length) { let big = 0; objs.forEach((o, j) => { if (o.a > objs[big].a) big = j; }); fg = fillHoles(Uint8Array.from(lab, (l) => (l === big + 1 ? 1 : 0)), S, S); }
+      const core = how === "disc" ? rr * 0.8 : 0;      // never cut into the coin's middle
+      for (let i = 0; i < NN; i++) if (dist[i] < core) fg[i] = 1;
+      mask = morph(fg, S, S, true, 2);
+    } else {
+      const corners = [];
+      for (let i = 0; i < NN; i++) if (dist[i] > rr * 1.09) corners.push(i);
+      const m = median3(out, corners), flat = corners.filter((i) => cheb(out, i, m[0], m[1], m[2]) < 30).length / corners.length;
+      mask = Uint8Array.from(dist, (v) => (flat > 0.6 && v >= rr * 1.09 ? 0 : 1));
+    }
+    const soft = blurMask(mask, S, 1.2), lum = [];
+    for (let i = 0; i < NN; i++) if (mask[i] && dist[i] < rr * 1.06) lum.push(out[i * 3] * 0.299 + out[i * 3 + 1] * 0.587 + out[i * 3 + 2] * 0.114);
+    let gain = 1, off = 0;
+    if (lum.length >= 500) {
+      const y = Float32Array.from(lum).sort(), lo = pct(y, 1), hi = pct(y, 99);
+      gain = Math.min(Math.max(215 / Math.max(hi - lo, 1), 0.85), 1.35); off = 127.5 - (lo + hi) / 2 * gain;
+    }
+    const px = new Uint8Array(NN * 3);
+    for (let i = 0; i < NN; i++) for (let c = 0; c < 3; c++) {
+      const v = Math.min(Math.max(out[i * 3 + c] * gain + off, 0), 255);
+      px[i * 3 + c] = Math.min(Math.max(v * soft[i] + NBG[c] * (1 - soft[i]) + 0.5, 0), 255);
+    }
+    return px;
+  }
+
   // ---- out ----------------------------------------------------------------------------------------------------------
   function toJPEG(face) {
     const c = document.createElement("canvas"); c.width = face.w; c.height = face.h;
@@ -352,15 +618,17 @@
     return new Promise((ok, bad) => c.toBlob((b) => (b ? ok(b) : bad(new Error("could not encode a face"))), "image/jpeg", 0.92));
   }
 
-  // one photo -> its faces: 512 px JPEG blobs to show, and the same pixels (RGB, 512 * 512 * 3) for the model
+  // one photo -> its faces: 512 px JPEG blobs to show, and the normalised faces (RGB, 512 * 512 * 3) for the model
   async function photoFaces(file, auto) {
     const im = await decode(file);
     if (im.w < 64 || im.h < 64) throw new Error("photo too small");
     const { boxes, kind } = findFaces(im, auto);
     const faces = [], px = [];
-    for (const b of boxes) { const f = crop512(im, b); faces.push(await toJPEG(f)); px.push(f.px instanceof Uint8Array ? f.px : Uint8Array.from(f.px)); }
+    // one coin: normalise finds it in the whole photo itself, as in training
+    const whole = kind === "coin" || kind === "frame";
+    for (const b of boxes) { faces.push(await toJPEG(crop512(im, b))); px.push(normalise(im, whole ? [0, 0, im.w, im.h] : b)); }
     return { faces, px, kind };
   }
 
-  root.CoinPrep = { PHOTO_EXT, isPhoto, decode, photoFaces, findFaces, crop512, pilResizeBilinear, faceBoxes };
+  root.CoinPrep = { PHOTO_EXT, isPhoto, decode, photoFaces, findFaces, crop512, normalise, pilResizeBilinear, faceBoxes };
 })(typeof window !== "undefined" ? window : globalThis);
